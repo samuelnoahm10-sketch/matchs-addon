@@ -31,17 +31,24 @@ const manifest = {
 const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
 
 let cache = { time: 0, events: [] };
+let lastInfo = {};
 
 async function loadEvents() {
-  if (Date.now() - cache.time < 5 * 60 * 1000) return cache.events;
+  const age = Date.now() - cache.time;
+  if (cache.events.length && age < 5 * 60 * 1000) return cache.events;
+  if (!cache.events.length && age < 30 * 1000) return cache.events;
   const start = new Date();
   const end = new Date(Date.now() + 7 * 86400000);
   const range = `${ymd(start)}-${ymd(end)}`;
   const events = [];
+  const info = {};
   for (const [league, leagueName] of Object.entries(LEAGUES)) {
     try {
-      const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${league}/scoreboard?dates=${range}`;
-      const data = await (await fetch(url)).json();
+      const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${league}/scoreboard?dates=${range}&limit=100`;
+      const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const data = await r.json();
+      let n = 0;
       for (const e of data.events || []) {
         const comp = e.competitions[0];
         const home = comp.competitors.find((c) => c.homeAway === "home");
@@ -57,12 +64,15 @@ async function loadEvents() {
           logoHome: home.team.logo,
           logoAway: away.team.logo,
         });
+        n++;
       }
+      info[league] = n;
     } catch (err) {
-      console.error("Erreur ESPN", league, err.message);
+      info[league] = "erreur: " + err.message;
     }
   }
   events.sort((a, b) => a.date - b.date);
+  lastInfo = { heure: new Date().toISOString(), dates: range, total: events.length, ligues: info };
   cache = { time: Date.now(), events };
   return events;
 }
@@ -140,6 +150,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (path === "/manifest.json") return send(manifest);
+    if (path === "/debug") { await loadEvents(); return send(lastInfo); }
 
     let m = path.match(/^\/catalog\/tv\/([^/]+?)(?:\/.*)?\.json$/);
     if (m) {
