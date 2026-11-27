@@ -33,46 +33,56 @@ const ymd = (d) => d.toISOString().slice(0, 10).replace(/-/g, "");
 let cache = { time: 0, events: [] };
 let lastInfo = {};
 
+async function fetchDay(league, leagueName, day) {
+  const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${league}/scoreboard?dates=${day}`;
+  const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const data = await r.json();
+  const out = [];
+  for (const e of data.events || []) {
+    const comp = e.competitions[0];
+    const home = comp.competitors.find((c) => c.homeAway === "home");
+    const away = comp.competitors.find((c) => c.homeAway === "away");
+    out.push({
+      id: `match:${league}:${e.id}`,
+      league,
+      leagueName,
+      date: new Date(e.date),
+      state: e.status.type.state, // pre | in | post
+      home: home.team.displayName,
+      away: away.team.displayName,
+      logoHome: home.team.logo,
+      logoAway: away.team.logo,
+    });
+  }
+  return out;
+}
+
 async function loadEvents() {
   const age = Date.now() - cache.time;
   if (cache.events.length && age < 5 * 60 * 1000) return cache.events;
   if (!cache.events.length && age < 30 * 1000) return cache.events;
-  const start = new Date();
-  const end = new Date(Date.now() + 7 * 86400000);
-  const range = `${ymd(start)}-${ymd(end)}`;
-  const events = [];
+
+  const days = [];
+  for (let i = 0; i < 7; i++) days.push(ymd(new Date(Date.now() + i * 86400000)));
+
   const info = {};
+  const map = new Map();
+  const tasks = [];
   for (const [league, leagueName] of Object.entries(LEAGUES)) {
-    try {
-      const url = `https://site.api.espn.com/apis/site/v2/sports/soccer/${league}/scoreboard?dates=${range}&limit=100`;
-      const r = await fetch(url, { headers: { "User-Agent": "Mozilla/5.0" } });
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      const data = await r.json();
-      let n = 0;
-      for (const e of data.events || []) {
-        const comp = e.competitions[0];
-        const home = comp.competitors.find((c) => c.homeAway === "home");
-        const away = comp.competitors.find((c) => c.homeAway === "away");
-        events.push({
-          id: `match:${league}:${e.id}`,
-          league,
-          leagueName,
-          date: new Date(e.date),
-          state: e.status.type.state, // pre | in | post
-          home: home.team.displayName,
-          away: away.team.displayName,
-          logoHome: home.team.logo,
-          logoAway: away.team.logo,
-        });
-        n++;
-      }
-      info[league] = n;
-    } catch (err) {
-      info[league] = "erreur: " + err.message;
+    info[league] = 0;
+    for (const day of days) {
+      tasks.push(
+        fetchDay(league, leagueName, day)
+          .then((list) => { for (const e of list) map.set(e.id, e); info[league] += list.length; })
+          .catch((err) => { info[league] = "erreur: " + err.message; })
+      );
     }
   }
-  events.sort((a, b) => a.date - b.date);
-  lastInfo = { heure: new Date().toISOString(), dates: range, total: events.length, ligues: info };
+  await Promise.all(tasks);
+
+  const events = [...map.values()].sort((a, b) => a.date - b.date);
+  lastInfo = { heure: new Date().toISOString(), jours: days, total: events.length, ligues: info };
   cache = { time: Date.now(), events };
   return events;
 }
